@@ -1,0 +1,23 @@
+{
+  "name": "multiplayer-puzzle",
+  "version": "1.0.0",
+  "description": "Turn-based multiplayer jigsaw puzzle",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node server/server.js"
+  },
+  "author": "",
+  "dependencies": {
+    "express": "^4.22.3",
+    "nsfwjs": "^4.3.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.4",
+    "web-push": "^3.6.7"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "private": true
+}
