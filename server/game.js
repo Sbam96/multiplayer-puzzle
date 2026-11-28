@@ -5,6 +5,10 @@ const MAX_PLAYERS = 5;
 const MIN_PLAYERS = 2;
 const PIECE_OPTIONS = { 50: [[10, 5], [5, 10]], 100: [[10, 10], [20, 5], [5, 20], [25, 4], [4, 25]], 300: [[20, 15], [15, 20], [25, 12], [12, 25], [30, 10], [10, 30]], 500: [[25, 20], [20, 25], [50, 10], [10, 50]] };
 const SNAP = 0.3; // a drop counts as correct within 30% of a piece width of its true spot
+const TURN_OPTIONS = [6, 12, 24, 48]; // hours a player has to make a move; the host picks one
+const DEFAULT_TURN_HOURS = 12;
+const HOUR = Number(process.env.HOUR_MS) || 3600000; // tests shrink an hour to run the clock fast
+const WARN_BEFORE_HOURS = 2;
 
 class GameError extends Error { constructor(code, message) { super(message); this.code = code; } }
 
@@ -34,15 +38,18 @@ function newPlayer(name, email) {
   return { id: id(10), token: token(), name, email: email || null, score: 0, status: 'active', joinedAt: Date.now(), push: null, everPlayed: false };
 }
 
-function createGame({ name, hostName, hostEmail, pieces, cols, rows }) {
+function createGame({ name, hostName, hostEmail, pieces, cols, rows, turnHours }) {
   const valid = (PIECE_OPTIONS[pieces] || []).some(([c, r]) => c === cols && r === rows);
   if (!valid) throw new GameError('bad_grid', 'That piece layout is not allowed.');
+  turnHours = turnHours === undefined || turnHours === null ? DEFAULT_TURN_HOURS : Number(turnHours);
+  if (!TURN_OPTIONS.includes(turnHours)) throw new GameError('bad_turn_time', 'Choose 6, 12, 24 or 48 hours per turn.');
   const host = newPlayer(hostName, hostEmail);
   const game = {
     id: id(8), name: name || `${hostName}'s puzzle`, createdAt: Date.now(), status: 'lobby',
     pieceCount: pieces, cols, rows, seed: crypto.randomInt(1, 2 ** 31),
     hostId: host.id, players: { [host.id]: host }, order: [], turn: null, turnSeq: 0,
-    placed: [], placedBy: {}, winners: [], result: null, events: []
+    placed: [], placedBy: {}, winners: [], result: null, events: [],
+    turnHours, turnStartedAt: null, warned: false, skipStreak: 0
   };
   log(game, `${hostName} created the game`);
   return { game, player: host };
@@ -51,7 +58,7 @@ function createGame({ name, hostName, hostEmail, pieces, cols, rows }) {
 function findByToken(game, tok) { return Object.values(game.players).find(p => p.token === tok) || null; }
 
 function join(game, name, email) {
-  if (game.status === 'finished') throw new GameError('finished', 'This game has already finished.');
+  if (game.status === 'finished' || game.status === 'closed') throw new GameError('finished', 'This game has already ended.');
   if (activePlayers(game).length >= MAX_PLAYERS) throw new GameError('full', 'Sorry, this game is full (5 players max).');
   const p = newPlayer(name, email);
   if (game.status === 'playing') {
@@ -68,7 +75,7 @@ function join(game, name, email) {
 function requestRejoin(game, playerId) {
   const p = game.players[playerId];
   if (!p || !['left', 'declined'].includes(p.status)) throw new GameError('bad_state', 'You are not able to request to join.');
-  if (game.status === 'finished') throw new GameError('finished', 'This game has already finished.');
+  if (game.status === 'finished' || game.status === 'closed') throw new GameError('finished', 'This game has already ended.');
   if (activePlayers(game).length >= MAX_PLAYERS) throw new GameError('full', 'Sorry, this game is full (5 players max).');
   p.status = 'pending';
   log(game, `${p.name} asked to rejoin`);
@@ -78,6 +85,9 @@ function requestRejoin(game, playerId) {
 function requireHost(game, byId) {
   if (game.hostId !== byId) throw new GameError('not_host', 'Only the host can do that.');
 }
+
+// The turn clock restarts whenever a turn begins or the player makes a move.
+function resetClock(game, at = Date.now()) { game.turnStartedAt = at; game.warned = false; }
 
 function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) { const j = crypto.randomInt(0, i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; }
@@ -94,6 +104,7 @@ function start(game, byId) {
   game.status = 'playing';
   game.turn = game.order[0];
   game.turnSeq++;
+  resetClock(game);
   log(game, `Game started. ${game.players[game.turn].name} goes first`);
   return { turn: game.turn };
 }
@@ -114,6 +125,7 @@ function advanceTurn(game) {
   const next = nextActiveAfter(game, game.turn);
   game.turn = next;
   game.turnSeq++;
+  resetClock(game);
   if (next) log(game, `${game.players[next].name}'s turn`, 'turn');
   return next;
 }
@@ -128,7 +140,9 @@ function place(game, byId, pieceId, x, y) {
   const col = pieceId % game.cols, row = Math.floor(pieceId / game.cols);
   const correct = Math.abs(x - col) <= SNAP && Math.abs(y - row) <= SNAP;
   const player = game.players[byId];
+  game.skipStreak = 0; // somebody played, so the game is alive
   if (correct) {
+    resetClock(game);
     game.placed.push(pieceId);
     game.placedBy[pieceId] = byId;
     player.score++;
@@ -197,7 +211,7 @@ function admit(game, byId, targetId) {
   game.order.push(targetId); // late joiners go to the end of the turn order
   log(game, `${p.name} joined the game`);
   let turnPassedTo;
-  if (game.status === 'playing' && !game.turn) { game.turn = targetId; game.turnSeq++; turnPassedTo = targetId; }
+  if (game.status === 'playing' && !game.turn) { game.turn = targetId; game.turnSeq++; resetClock(game); turnPassedTo = targetId; }
   return { turnPassedTo };
 }
 
@@ -207,6 +221,51 @@ function decline(game, byId, targetId) {
   if (!p || p.status !== 'pending') throw new GameError('bad_target', 'No request from that player.');
   p.status = 'declined';
   log(game, `${p.name}'s request was declined`);
+}
+
+// Runs the turn clock. Sends a warning near the limit; when time runs out the turn is skipped.
+// If every player is skipped in a row (a full round with nobody moving), the game closes.
+// It catches up on any time missed while the server was asleep.
+function tick(game, now = Date.now()) {
+  const out = { warn: null, skipped: [], closed: false, turnPassedTo: null };
+  if (game.status !== 'playing' || !game.turn) return out;
+  const limit = (game.turnHours || DEFAULT_TURN_HOURS) * HOUR;
+  if (!game.turnStartedAt) resetClock(game, now);
+  for (let guard = 0; guard < 50 && game.status === 'playing' && game.turn; guard++) {
+    const deadline = game.turnStartedAt + limit;
+    if (now < deadline) break;
+    const p = game.players[game.turn];
+    out.skipped.push(p.id);
+    game.skipStreak = (game.skipStreak || 0) + 1;
+    log(game, `${p.name} ran out of time, so their turn was skipped`, 'skip');
+    if (game.skipStreak >= activePlayers(game).length) { close(game, now); out.closed = true; return out; }
+    advanceTurn(game);
+    resetClock(game, deadline); // the next player's clock starts when the last one ran out
+  }
+  if (out.skipped.length) out.turnPassedTo = game.turn;
+  const warnAt = game.turnStartedAt + limit - Math.min(WARN_BEFORE_HOURS * HOUR, limit / 2);
+  if (game.turn && !game.warned && now >= warnAt) { game.warned = true; out.warn = game.turn; }
+  return out;
+}
+
+function close(game, now = Date.now()) {
+  game.status = 'closed';
+  game.turn = null;
+  game.closedAt = now;
+  game.reason = 'Every player was skipped in a row, so the game was closed.';
+  const everyone = Object.values(game.players).filter(p => p.everPlayed);
+  const top = Math.max(0, ...everyone.map(p => p.score));
+  game.winners = top > 0 ? everyone.filter(p => p.score === top).map(p => p.id) : [];
+  game.result = game.winners.length > 1 ? 'draw' : game.winners.length ? 'win' : 'none';
+  log(game, 'Nobody made a move for a full round, so the game was closed', 'end');
+}
+
+// What's kept once a closed game is deleted: names and scores only, no picture, emails or alerts.
+function tombstone(game) {
+  const players = {};
+  for (const p of Object.values(game.players)) if (p.everPlayed) players[p.id] = { id: p.id, token: p.token, name: p.name, score: p.score, status: p.status, everPlayed: true };
+  return { id: game.id, name: game.name, status: 'closed', deleted: true, closedAt: game.closedAt, reason: game.reason, pieceCount: game.pieceCount, cols: game.cols, rows: game.rows,
+    placedCount: game.placed.length, hostId: game.hostId, players, order: [], turn: null, turnSeq: game.turnSeq, placed: [], placedBy: {}, winners: game.winners, result: game.result, events: [], turnHours: game.turnHours };
 }
 
 // What one viewer is allowed to see. Wrong attempts are never stored, so they can't leak.
@@ -220,8 +279,11 @@ function publicState(game, viewerId) {
     hostId: game.hostId, players, order: game.order, turn: game.turn, turnSeq: game.turnSeq,
     placed: game.placed, winners: game.winners, result: game.result, events: game.events.slice(-15),
     maxPlayers: MAX_PLAYERS, minPlayers: MIN_PLAYERS,
+    turnHours: game.turnHours || DEFAULT_TURN_HOURS, hourMs: HOUR, warnBeforeHours: WARN_BEFORE_HOURS,
+    turnDeadline: game.status === 'playing' && game.turnStartedAt ? game.turnStartedAt + (game.turnHours || DEFAULT_TURN_HOURS) * HOUR : null,
+    serverNow: Date.now(), closedAt: game.closedAt || null, reason: game.reason || null, placedCount: game.placedCount ?? game.placed.length, deleted: !!game.deleted,
     you: me ? { id: me.id, name: me.name, status: me.status, isHost: me.id === game.hostId, email: me.email, push: !!me.push } : null
   };
 }
 
-module.exports = { GameError, gridFor, createGame, findByToken, join, requestRejoin, start, place, leave, remove, admit, decline, publicState, activePlayers, PIECE_OPTIONS, MAX_PLAYERS, SNAP };
+module.exports = { GameError, gridFor, createGame, findByToken, join, requestRejoin, start, place, leave, remove, admit, decline, tick, tombstone, publicState, activePlayers, PIECE_OPTIONS, TURN_OPTIONS, MAX_PLAYERS, SNAP, HOUR };

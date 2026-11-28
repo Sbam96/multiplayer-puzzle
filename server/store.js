@@ -21,6 +21,15 @@ class FileStore {
     await fs.promises.rename(tmp, file);
   }
   async saveImage(id, buf) { await fs.promises.writeFile(path.join(this.dir, 'images', safe(id) + '.jpg'), buf); }
+  async deleteImage(id) { await fs.promises.rm(path.join(this.dir, 'images', safe(id) + '.jpg'), { force: true }); }
+  async listPlaying() {
+    const out = [];
+    for (const f of await fs.promises.readdir(path.join(this.dir, 'games'))) {
+      if (!f.endsWith('.json')) continue;
+      try { const g = JSON.parse(await fs.promises.readFile(path.join(this.dir, 'games', f), 'utf8')); if (g.status === 'playing') out.push(g.id); } catch {}
+    }
+    return out;
+  }
   async getImage(id) {
     try { return await fs.promises.readFile(path.join(this.dir, 'images', safe(id) + '.jpg')); } catch { return null; }
   }
@@ -53,6 +62,11 @@ class PgStore {
   }
   async saveImage(id, buf) {
     await this.pool.query('insert into puzzle_images (id, image) values ($1,$2) on conflict (id) do update set image=excluded.image', [id, buf]);
+  }
+  async deleteImage(id) { await this.pool.query('delete from puzzle_images where id=$1', [id]); }
+  async listPlaying() {
+    const r = await this.pool.query("select id from puzzle_games where data->>'status' = 'playing'");
+    return r.rows.map(x => x.id);
   }
   async getImage(id) {
     const r = await this.pool.query('select image from puzzle_images where id=$1', [id]);

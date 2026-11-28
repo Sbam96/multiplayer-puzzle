@@ -76,7 +76,7 @@ let fails = 0; const check = (c, m) => { console.log(c ? 'PASS' : 'FAIL', m); if
   await d.keyboard.press('Escape'); await sleep(200);
   check(await d.locator('[data-inspect]').count() === 0, 'Escape closes the inspector');
   // ---- drag from big tray zoom onto the board places correctly (piece rescales to board)
-  if ((await d.locator('[data-turnpill]').textContent()) !== 'Your turn') {
+  if (!(await d.locator('[data-turnpill]').textContent()).startsWith('Your turn')) {
     await g.waitForSelector('[data-tray] .piece');
     const gid = +(await g.locator('[data-tray] .piece').nth(0).getAttribute('data-id'));
     const gp = g.locator(`[data-tray] .piece[data-id="${gid}"]`); await gp.scrollIntoViewIfNeeded();
@@ -87,7 +87,7 @@ let fails = 0; const check = (c, m) => { console.log(c ? 'PASS' : 'FAIL', m); if
   }
   await d.locator('[data-tray-scroll]').evaluate(e => e.scrollTop = 0);
   await d.locator('[data-board-scroll]').evaluate(e => { e.scrollTop = 0; e.scrollLeft = 0; });
-  if ((await d.locator('[data-turnpill]').textContent()) === 'Your turn') {
+  if ((await d.locator('[data-turnpill]').textContent()).startsWith('Your turn')) {
     const id = await d.evaluate(() => { const sc = document.querySelector('[data-tray-scroll]').getBoundingClientRect(); const e = document.elementFromPoint(sc.left + 80, sc.top + 100); return +e.closest('.piece').dataset.id; });
     const pc = d.locator(`[data-tray] .piece[data-id="${id}"]`); await pc.scrollIntoViewIfNeeded();
     const pb = await pc.boundingBox(); const bb = await d.locator('[data-board]').boundingBox(); const S = bb.width / 20;

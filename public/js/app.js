@@ -63,12 +63,16 @@ function createView() {
         <div class="seg" data-seg>${[50, 100, 300, 500].map(n => `<button type="button" data-n="${n}" aria-pressed="${n === 100}">${n}</button>`).join('')}</div>
         <div class="hint" data-gridhint style="margin-top:6px"></div>
       </div>
+      <div class="field"><span style="display:block;font-weight:600;font-size:14px;margin-bottom:6px">Time per turn</span>
+        <div class="seg" data-turnseg>${[6, 12, 24, 48].map(n => `<button type="button" data-h="${n}" aria-pressed="${n === 12}">${n} hrs</button>`).join('')}</div>
+        <div class="hint" style="margin-top:6px">Each player has this long to make a move, with a reminder 2 hours before. If time runs out, their turn is skipped. If everyone is skipped in a row, the game closes and everyone gets the results.</div>
+      </div>
       <div class="error" data-error></div>
       <button class="btn primary block" data-submit type="submit">Create puzzle</button>
     </form></div>`;
   const $ = s => app.querySelector(s);
   const file = $('[data-file]');
-  let pieces = 100, img = null, filter = null, dataUrl = null, grid = null, checking = false;
+  let pieces = 100, turnHours = 12, img = null, filter = null, dataUrl = null, grid = null, checking = false;
   warmUp().catch(() => {});
   const openPicker = () => file.click();
   $('[data-drop]').onclick = openPicker;
@@ -77,6 +81,10 @@ function createView() {
   const err = m => { $('[data-error]').textContent = m || ''; };
   const status = (html, cls = '') => { const s = $('[data-filter-status]'); s.className = 'status-line ' + cls; s.innerHTML = html; };
 
+  app.querySelectorAll('[data-turnseg] button').forEach(b => b.onclick = () => {
+    turnHours = +b.dataset.h;
+    app.querySelectorAll('[data-turnseg] button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  });
   app.querySelectorAll('[data-seg] button').forEach(b => b.onclick = () => {
     pieces = +b.dataset.n;
     app.querySelectorAll('[data-seg] button').forEach(x => x.setAttribute('aria-pressed', x === b));
@@ -153,7 +161,7 @@ function createView() {
     const btn = $('[data-submit]'); btn.disabled = true; btn.textContent = 'Creating…';
     try {
       const r = await fetch('/api/games', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ hostName, hostEmail, name: fd.get('name'), pieces, cols: grid.cols, rows: grid.rows, image: dataUrl, filter }) });
+        body: JSON.stringify({ hostName, hostEmail, name: fd.get('name'), pieces, turnHours, cols: grid.cols, rows: grid.rows, image: dataUrl, filter }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || 'Could not create the game.');
       store.set('pz:tok:' + j.id, j.token);
@@ -180,7 +188,8 @@ class GameController {
 
   connect() {
     this.socket = io({ auth: { gameId: this.id, token: this.token } });
-    this.socket.on('connect', () => this.onVis());
+    this.socket.on('connect', () => { this.onVis(); this.view && this.view.setConnected(true); });
+    this.socket.on('disconnect', () => this.view && this.view.setConnected(false));
     this.socket.on('not_found', () => {
       app.innerHTML = `<div class="page">${brand}<div class="card stack"><h2>Game not found</h2><p>This link doesn't match a puzzle. It may be mistyped, or the game may no longer exist.</p><a href="/new" data-nav class="btn primary">Create a new puzzle</a></div></div>`;
       this.mode = 'notfound';
@@ -204,7 +213,8 @@ class GameController {
     this.state = s;
     const you = s.you;
     let mode;
-    if (!you) mode = s.status === 'finished' ? 'play' : (s.players.filter(p => p.status === 'active').length >= s.maxPlayers ? 'full' : 'join');
+    if (s.status === 'closed') mode = 'closed';
+    else if (!you) mode = s.status === 'finished' ? 'play' : (s.players.filter(p => p.status === 'active').length >= s.maxPlayers ? 'full' : 'join');
     else if (you.status === 'pending') mode = 'pending';
     else if (you.status === 'declined') mode = 'declined';
     else if (s.status === 'lobby') mode = 'lobby';
@@ -219,12 +229,26 @@ class GameController {
     }
     ({ join: () => this.joinView(), full: () => this.simple('This game is full', 'This puzzle already has 5 players, which is the maximum.'),
       pending: () => this.simple('Waiting for the host', `You've asked to join "${esc(s.name)}". You'll be able to play as soon as the host lets you in.`, true),
-      declined: () => this.declinedView(), lobby: () => this.lobbyView() })[mode]();
+      declined: () => this.declinedView(), lobby: () => this.lobbyView(), closed: () => this.closedView() })[mode]();
   }
 
   simple(title, body, spinner = false) {
     app.innerHTML = `<div class="page">${brand}<div class="card stack"><h2>${title}</h2><p>${body}</p>${spinner ? '<div class="status-line"><span class="spinner"></span> Waiting…</div>' : ''}
       <a href="/" data-nav class="btn ghost">Back to home</a></div></div>`;
+  }
+
+  closedView() {
+    const s = this.state;
+    const rows = s.players.slice().sort((a, b) => b.score - a.score);
+    const winners = new Set(s.winners);
+    const names = s.winners.map(w => (s.players.find(p => p.id === w) || {}).name).filter(Boolean);
+    const headline = s.result === 'none' ? 'Nobody placed a piece.' : s.result === 'draw' ? `It's a draw between ${names.join(' and ')}.` : `${names[0]} wins!`;
+    app.innerHTML = `<div class="page">${brand}<div class="card stack"><h2>This puzzle has closed</h2>
+      <p>"${esc(s.name)}" closed because every player's turn was skipped in a row. ${s.placedCount} of ${s.pieceCount} pieces were placed.</p>
+      <p style="font-size:18px;margin:0"><b>${esc(headline)}</b></p>
+      <ol class="final-list">${rows.map(p => `<li class="${winners.has(p.id) ? 'win' : ''}">${avatar(p)}<span>${esc(p.name)}${s.you && p.id === s.you.id ? ' (you)' : ''}</span>${winners.has(p.id) ? '<span class="tag host">' + (s.result === 'draw' ? 'draw' : 'winner') + '</span>' : ''}<span class="pts">${p.score}</span></li>`).join('')}</ol>
+      <p class="hint">The game and its picture have been deleted.</p>
+      <a href="/new" data-nav class="btn primary">Start a new puzzle</a></div></div>`;
   }
 
   declinedView() {
@@ -286,7 +310,7 @@ class GameController {
     const canStart = active.length >= s.minPlayers;
     app.innerHTML = `<div class="page">${brand}
       <h1>${esc(s.name)}</h1>
-      <p class="hint" style="font-size:16px">${s.pieceCount} pieces · waiting for players</p>
+      <p class="hint" style="font-size:16px">${s.pieceCount} pieces · ${s.turnHours} hours per turn · waiting for players</p>
       <div class="stack">
         <div class="card stack"><img src="${this.imageUrl}" alt="The puzzle picture" style="width:100%;border-radius:10px;display:block"></div>
         <div class="card stack"><h3 style="margin:0">Players (${active.length} of ${s.maxPlayers})</h3>

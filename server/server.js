@@ -78,7 +78,7 @@ app.post('/api/games', async (req, res) => {
     if (!isJpeg && !isPng) throw new G.GameError('bad_image', 'That file is not a picture we can use.');
     if (buf.length > 5 * 1024 * 1024) throw new G.GameError('too_big', 'That picture is too large.');
     if (!b.filter || b.filter.passed !== true) throw new G.GameError('not_checked', 'The picture has not passed the content check.');
-    const { game, player } = G.createGame({ name, hostName, hostEmail, pieces, cols, rows });
+    const { game, player } = G.createGame({ name, hostName, hostEmail, pieces, cols, rows, turnHours: b.turnHours });
     game.imageType = isJpeg ? 'jpeg' : 'png';
     game.filter = b.filter;
     await store.saveImage(game.id, buf);
@@ -104,6 +104,9 @@ app.get('/api/games/:id/qr.svg', async (req, res) => {
   const svg = await QRCode.toString(`${baseUrl(req)}/g/${game.id}`, { type: 'svg', margin: 1, color: { dark: '#2b2118', light: '#fffaf0' } });
   res.type('image/svg+xml').send(svg);
 });
+
+// Anything can call this (e.g. a free scheduler every 15-30 min) to wake the server and run the turn clock.
+app.get('/api/tick', async (req, res) => { const n = await sweep(); res.json({ ok: true, checked: n }); });
 
 app.get('/api/health', (req, res) => res.json({ ok: true, store: process.env.DATABASE_URL ? 'postgres' : 'file' }));
 
@@ -140,6 +143,67 @@ async function notifyTurn(game, playerId) {
   }
 }
 
+function standings(game) {
+  return Object.values(game.players).filter(p => p.everPlayed).sort((a, b) => b.score - a.score);
+}
+
+async function notifyWarning(game, playerId) {
+  const p = game.players[playerId];
+  if (!p || isWatching(game.id, playerId)) return; // the on-screen timer already shows it
+  const link = `${lastBase || baseUrl()}/g/${game.id}?k=${p.token}`;
+  const hrs = Math.min(G.HOUR * 2, game.turnHours * G.HOUR / 2) / G.HOUR;
+  const msg = `Hi ${p.name}, you have about ${hrs} hours left to take your turn in "${game.name}". If you don't, your turn will be skipped.`;
+  if (p.email) await notify.sendEmail(p.email, `Time is running out in ${game.name}`, `${msg}\n\nOpen the puzzle: ${link}`, notify.emailHtml('Your turn is running out', msg, 'Take my turn', link));
+  if (p.push) await notify.sendPush(p.push, { title: 'Your turn is running out', body: `About ${hrs} hours left in "${game.name}"`, url: link });
+}
+
+// Sends everyone the final scores when a game closes, before it's deleted.
+async function sendResults(game) {
+  const rows = standings(game);
+  const winners = new Set(game.winners);
+  const lines = rows.map((p, i) => `${i + 1}. ${p.name}: ${p.score} piece${p.score === 1 ? '' : 's'}${winners.has(p.id) ? (game.result === 'draw' ? ' (draw)' : ' (winner)') : ''}`).join('\n');
+  const headline = game.result === 'none' ? 'Nobody placed a piece.' : game.result === 'draw' ? `It's a draw between ${game.winners.map(w => game.players[w].name).join(' and ')}.` : `${game.players[game.winners[0]].name} wins!`;
+  const text = `"${game.name}" has closed because every player's turn was skipped in a row. ${game.placed.length} of ${game.cols * game.rows} pieces were placed.\n\n${headline}\n\n${lines}`;
+  const html = notify.emailHtml('Final results', `"${game.name}" has closed because every player's turn was skipped in a row. ${headline}`, 'Start a new puzzle', `${lastBase || baseUrl()}/new`)
+    .replace('</div>', `<pre style="font-family:inherit;font-size:15px;line-height:1.6">${lines.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre></div>`);
+  for (const p of Object.values(game.players)) {
+    if (!p.everPlayed) continue;
+    if (p.email) await notify.sendEmail(p.email, `Final results: ${game.name}`, text, html);
+    if (p.push) await notify.sendPush(p.push, { title: `${game.name} has closed`, body: headline, url: `${lastBase || baseUrl()}/g/${game.id}` });
+  }
+}
+
+// Runs the turn clock for one game, then sends warnings, turn alerts and results as needed.
+async function tickGame(id) {
+  let closedCopy = null;
+  const { game, result } = await withGame(id, g => {
+    const r = G.tick(g);
+    if (r.closed) { closedCopy = JSON.parse(JSON.stringify(g)); Object.assign(g, G.tombstone(g)); for (const k of Object.keys(g)) if (!(k in G.tombstone(closedCopy))) delete g[k]; }
+    return r;
+  });
+  if (!result.skipped.length && !result.warn && !result.closed) return;
+  broadcast(game);
+  if (result.closed) {
+    await store.deleteImage(id).catch(e => console.error(e));
+    await sendResults(closedCopy).catch(e => console.error(e));
+    return;
+  }
+  if (result.turnPassedTo) await notifyTurn(game, result.turnPassedTo).catch(e => console.error(e));
+  if (result.warn) await notifyWarning(game, result.warn).catch(e => console.error(e));
+}
+
+let sweeping = null;
+function sweep() {
+  if (sweeping) return sweeping;
+  sweeping = (async () => {
+    const ids = new Set(await store.listPlaying().catch(() => []));
+    for (const [id, g] of cache) if (g.status === 'playing') ids.add(id);
+    for (const id of ids) await tickGame(id).catch(e => console.error('tick', id, e.message));
+    return ids.size;
+  })().finally(() => { sweeping = null; });
+  return sweeping;
+}
+
 function errOut(cb, err) {
   if (!(err instanceof G.GameError)) console.error(err);
   if (typeof cb === 'function') cb({ ok: false, error: err instanceof G.GameError ? err.message : 'Something went wrong.', code: err.code });
@@ -151,6 +215,7 @@ io.on('connection', async (socket) => {
   if (!game) { socket.emit('not_found'); return; }
   socket.data.gameId = game.id;
   socket.data.visible = true;
+  if (game.status === 'playing') await tickGame(game.id).catch(() => {}); // catch up on time missed while asleep
   const me = token ? G.findByToken(game, String(token)) : null;
   socket.data.playerId = me ? me.id : null;
   socket.join(game.id);
@@ -212,7 +277,7 @@ io.on('connection', async (socket) => {
     if (g.hostId !== socket.data.playerId) throw new G.GameError('not_host', 'Only the host can send invites.');
     email = String(email || '').trim();
     if (!email || !validEmail(email)) throw new G.GameError('bad_email', 'That email address does not look right.');
-    if (g.status === 'finished') throw new G.GameError('finished', 'This game has finished.');
+    if (g.status === 'finished' || g.status === 'closed') throw new G.GameError('finished', 'This game has ended.');
     const host = g.players[g.hostId];
     const link = `${lastBase || baseUrl()}/g/${g.id}`;
     const ok = await notify.sendEmail(email, `${host.name} invited you to a puzzle`,
@@ -227,5 +292,6 @@ io.on('connection', async (socket) => {
 (async () => {
   await store.init();
   await notify.initPush(store);
+  setInterval(() => sweep().catch(e => console.error(e)), Number(process.env.SWEEP_MS) || 60000).unref();
   server.listen(PORT, () => console.log(`Puzzle server on :${PORT} (store: ${process.env.DATABASE_URL ? 'postgres' : 'file'})`));
 })().catch(err => { console.error('Failed to start', err); process.exit(1); });

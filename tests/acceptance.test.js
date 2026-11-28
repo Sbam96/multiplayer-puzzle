@@ -40,7 +40,7 @@ async function newPlayer(browser, opts = {}) {
 }
 
 async function turnText(page) { return (await page.locator('[data-turnpill]').textContent()).trim(); }
-async function isMyTurn(page) { return (await turnText(page)) === 'Your turn'; }
+async function isMyTurn(page) { return (await turnText(page)).startsWith('Your turn'); }
 async function emails() { return (await (await fetch(BASE + '/api/dev/emails')).json()); }
 async function boardCount(page) { return page.locator('[data-board] .piece').count(); }
 async function waitPieces(page) { await page.waitForSelector('[data-tray] .piece, [data-board] .piece', { timeout: 20000 }); }
@@ -143,8 +143,8 @@ async function whoseTurn(players) {
   await Promise.all([waitPieces(hp), waitPieces(B.page)]);
   await sleep(500);
   const tA = await turnText(hp), tB = await turnText(B.page);
-  check('AC2.4', (tA === 'Your turn') !== (tB === 'Your turn'), `turn order set, one player to go: host sees "${tA}", Ana sees "${tB}"`);
-  check('AC7.2', tA !== 'Waiting' && tB !== 'Waiting', 'both see whose turn it is');
+  check('AC2.4', (tA.startsWith('Your turn')) !== (tB.startsWith('Your turn')), `turn order set, one player to go: host sees "${tA}", Ana sees "${tB}"`);
+  check('AC7.2', !tA.startsWith('Waiting') && !tB.startsWith('Waiting'), 'both see whose turn it is');
   await hp.screenshot({ path: path.join(shots, '03-play-desktop.png') });
   const COLS = 10, ROWS = 5;
 
@@ -314,7 +314,7 @@ async function whoseTurn(players) {
     spawn('bash', ['-c', process.env.RESTART_CMD], { stdio: 'ignore', detached: true }).unref();
     await sleep(3500);
     await hp.reload(); await waitPieces(hp); await sleep(600);
-    check('AC10.1', (await boardCount(hp)) === placedBefore && (await hp.locator('[data-turnpill]').textContent()) === turnBefore, `after a server restart the board (${placedBefore} pieces) and turn are unchanged`);
+    check('AC10.1', (await boardCount(hp)) === placedBefore && (await hp.locator('[data-turnpill]').textContent()).split(' · ')[0] === turnBefore.split(' · ')[0], `after a server restart the board (${placedBefore} pieces) and turn are unchanged`);
     for (const p of [B, C]) { await p.page.reload(); await waitPieces(p.page); }
     await sleep(500);
   }

@@ -15,10 +15,12 @@ A turn-based jigsaw for 2 to 5 friends, played over days. The host uploads a pic
 | Inspect | Double-tap (or double-click) a piece to see it large and sharp, with whether it's a corner, edge or middle piece. |
 | Turns | Dropping a piece on the board is your attempt. Dropping it back in your own tray is free. |
 | Alerts | If you have the game open, you get a 5-4-3-2-1 countdown. If not, you get an email, plus a push alert if you turned those on. Extra turns send nothing. |
+| Time per turn | The host picks 6, 12, 24 or 48 hours (default 12). Any move restarts the clock. The current player gets a reminder 2 hours before. If time runs out, their turn is skipped. If every player is skipped in a row, the game closes: everyone with an email gets the final results, and the game and its picture are deleted. Opening the link afterwards just shows the results. |
+| Saving | Every move is saved on the server as it happens. The game shows **✓ Saved**, or **Reconnecting…** if the connection drops. |
 | Leaving | A player can leave, or the host can remove them. Their pieces and score stay, tagged "left game". They can watch and ask to rejoin. |
 | Devices | **Menu → Play on another device** gives you a personal link. Your tray starts fresh on each new device. |
 
-Parked for MVP2: turn timers, inactivity dropouts and WhatsApp alerts.
+Parked for MVP2: WhatsApp alerts.
 
 ## Run it locally
 
@@ -57,10 +59,18 @@ Render's free plan blocks normal email (SMTP), so the app sends through Brevo's 
 | `EMAIL_FROM` | the sender address you verified in Brevo |
 | `EMAIL_FROM_NAME` | `Multiplayer Puzzle` (optional) |
 | `VAPID_SUBJECT` | `mailto:` + your email (used for push alerts) |
+| `PUBLIC_URL` | optional: the site address, if Render's own isn't used |
 
 Push alert keys are made automatically and saved in the database. Render provides the site address itself, so links in emails point to the right place.
 
 The free plan sleeps after about 15 minutes idle, so the first visit can take up to a minute to load. Games are kept safe in Supabase while it sleeps.
+
+### 4. Keep the turn clock ticking (free)
+Render's free server sleeps when nobody is playing, so it can't send reminders or skip turns on time by itself. A free scheduler fixes that:
+1. Create a free account at cron-job.org.
+2. Add a job that opens `https://multiplayer-puzzle.onrender.com/api/tick` every 30 minutes.
+
+Without it, nothing is lost: the clock catches up the moment anyone opens the game. Reminders and skips just arrive late. Waking the server every 30 minutes uses roughly half of Render's 750 free hours a month, which your other free services share.
 
 Alternative: set `RESEND_API_KEY` instead of Brevo. Resend only emails your own address until you verify a domain.
 

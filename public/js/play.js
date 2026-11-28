@@ -31,7 +31,7 @@ export class PlayView {
       <div class="play">
         <header class="topbar">
           <a href="/" class="iconbtn" data-nav title="Home" aria-label="Home">${icons.home}</a>
-          <div class="title"></div>
+          <div class="titlebox"><div class="title"></div><div class="savestate" data-save>✓ Saved</div></div>
           <div class="turnpill" data-turnpill></div>
           <button class="iconbtn" data-menu aria-label="Game menu">${icons.menu}<span class="dot hidden"></span></button>
         </header>
@@ -92,10 +92,13 @@ export class PlayView {
     document.addEventListener('keydown', this.onKey);
     this.boardEl.innerHTML = '<div style="color:#fff;padding:24px;opacity:.8">Cutting the pieces…</div>';
     this.ready = this.loadPieces().then(() => this.update(this.state));
+    this.clock = setInterval(() => this.renderClock(), 20000);
+    this.lastEventT = (state.events || []).reduce((m, e) => Math.max(m, e.t), 0);
     this.renderChrome(state);
   }
 
   destroy() {
+    clearInterval(this.clock);
     document.removeEventListener('touchmove', this.onTouchMove);
     document.removeEventListener('click', this.onDocClick);
     document.removeEventListener('keydown', this.onKey);
@@ -467,6 +470,7 @@ export class PlayView {
   // ---------- state ----------
   update(state) {
     this.state = state;
+    this.stateAt = Date.now();
     this.renderChrome(state);
     if (!this.pieces) return;
     const fresh = [];
@@ -499,7 +503,46 @@ export class PlayView {
     else if (this.lastSeq === null && mine) toast("It's your turn. Place a piece.");
     this.lastSeq = state.turnSeq; this.lastTurn = state.turn;
 
+    // tell everyone when a turn was skipped for running out of time
+    for (const e of state.events || []) if (e.t > this.lastEventT) { this.lastEventT = e.t; if (e.type === 'skip') toast(e.text, 'bad'); }
+
     if (state.status === 'finished' && !this.finalShown) { this.finalShown = true; setTimeout(() => this.ctx.showFinal(), fresh.length ? 900 : 0); }
+  }
+
+  setConnected(ok) {
+    const el = this.$('[data-save]');
+    el.textContent = ok ? '✓ Saved' : 'Reconnecting…';
+    el.classList.toggle('offline', !ok);
+  }
+
+  fmtLeft(ms) {
+    if (ms <= 0) return 'time up';
+    if (this.state.hourMs !== 3600000) return Math.ceil(ms / 1000) + 's'; // test clock
+    const mins = Math.ceil(ms / 60000), h = Math.floor(mins / 60), m = mins % 60;
+    return h ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  // Shows how long the current player has left, and warns me when my own time is running low.
+  renderClock() {
+    const s = this.state, pill = this.$('[data-turnpill]');
+    const warnEl = this.$('[data-timewarn]');
+    if (s.status !== 'playing' || !s.turnDeadline) { warnEl && warnEl.remove(); return; }
+    const skew = s.serverNow - (this.stateAt || Date.now());
+    const left = s.turnDeadline - (Date.now() + skew);
+    const turnP = s.players.find(p => p.id === s.turn);
+    const base = this.isMyTurn() ? 'Your turn' : turnP ? `${turnP.name}'s turn` : 'Waiting';
+    pill.textContent = `${base} · ${this.fmtLeft(left)} left`;
+    const warnMs = Math.min(s.warnBeforeHours * s.hourMs, s.turnHours * s.hourMs / 2);
+    const low = this.isMyTurn() && left <= warnMs;
+    pill.classList.toggle('low', low);
+    if (low && !warnEl) {
+      const b = document.createElement('div');
+      b.className = 'banner warn'; b.dataset.timewarn = '';
+      this.$('[data-scores]').after(b);
+    }
+    const w = this.$('[data-timewarn]');
+    if (low) w.textContent = `You have ${this.fmtLeft(left)} left to make a move, or your turn will be skipped.`;
+    else if (w) w.remove();
   }
 
   countdown() {
@@ -534,5 +577,6 @@ export class PlayView {
     const pending = state.you && state.you.isHost && state.players.some(p => p.status === 'pending');
     this.$('[data-menu] .dot').classList.toggle('hidden', !pending);
     this.ctx.renderBanner && this.ctx.renderBanner(this.$('[data-banner]'), state);
+    this.renderClock();
   }
 }
