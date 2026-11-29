@@ -2,7 +2,7 @@
 const crypto = require('crypto');
 
 const MAX_PLAYERS = 5;
-const MIN_PLAYERS = 2;
+const MIN_PLAYERS = 1; // you can play on your own
 const PIECE_OPTIONS = { 50: [[10, 5], [5, 10]], 100: [[10, 10], [20, 5], [5, 20], [25, 4], [4, 25]], 300: [[20, 15], [15, 20], [25, 12], [12, 25], [30, 10], [10, 30]], 500: [[25, 20], [20, 25], [50, 10], [10, 50]] };
 const SNAP = 0.3; // a drop counts as correct within 30% of a piece width of its true spot
 const TURN_OPTIONS = [6, 12, 24, 48]; // hours a player has to make a move; the host picks one
@@ -35,7 +35,7 @@ function log(game, text, type = 'info') {
 }
 
 function newPlayer(name, email) {
-  return { id: id(10), token: token(), name, email: email || null, score: 0, status: 'active', joinedAt: Date.now(), push: null, everPlayed: false };
+  return { id: id(10), token: token(), name, email: email || null, score: 0, misses: 0, status: 'active', joinedAt: Date.now(), push: null, everPlayed: false };
 }
 
 function createGame({ name, hostName, hostEmail, pieces, cols, rows, turnHours }) {
@@ -98,7 +98,7 @@ function start(game, byId) {
   requireHost(game, byId);
   if (game.status !== 'lobby') throw new GameError('bad_state', 'The game has already started.');
   const active = activePlayers(game);
-  if (active.length < MIN_PLAYERS) throw new GameError('need_players', 'You need at least 2 players to start.');
+  if (active.length < MIN_PLAYERS) throw new GameError('need_players', 'You need at least 1 player to start.');
   game.order = shuffle(active.map(p => p.id));
   active.forEach(p => { p.everPlayed = true; });
   game.status = 'playing';
@@ -149,6 +149,9 @@ function place(game, byId, pieceId, x, y) {
     if (game.placed.length === total) { finish(game); return { correct: true, finished: true }; }
     return { correct: true, finished: false };
   }
+  player.misses = (player.misses || 0) + 1;
+  // on your own there's nobody to pass to, so you simply try again
+  if (activePlayers(game).length <= 1) { resetClock(game); return { correct: false, next: null }; }
   const next = advanceTurn(game);
   return { correct: false, next };
 }
@@ -159,9 +162,9 @@ function finish(game) {
   const everyone = Object.values(game.players).filter(p => p.everPlayed);
   const top = Math.max(...everyone.map(p => p.score));
   game.winners = everyone.filter(p => p.score === top).map(p => p.id);
-  game.result = game.winners.length > 1 ? 'draw' : 'win';
+  game.result = everyone.length === 1 ? 'solo' : game.winners.length > 1 ? 'draw' : 'win';
   game.finishedAt = Date.now();
-  log(game, game.result === 'draw'
+  log(game, game.result === 'solo' ? 'Puzzle complete!' : game.result === 'draw'
     ? `Puzzle complete! It's a draw between ${game.winners.map(w => game.players[w].name).join(' and ')}`
     : `Puzzle complete! ${game.players[game.winners[0]].name} wins`, 'end');
 }
@@ -229,6 +232,7 @@ function decline(game, byId, targetId) {
 function tick(game, now = Date.now()) {
   const out = { warn: null, skipped: [], closed: false, turnPassedTo: null };
   if (game.status !== 'playing' || !game.turn) return out;
+  if (activePlayers(game).length <= 1) return out; // no time limit when you're playing on your own
   const limit = (game.turnHours || DEFAULT_TURN_HOURS) * HOUR;
   if (!game.turnStartedAt) resetClock(game, now);
   for (let guard = 0; guard < 50 && game.status === 'playing' && game.turn; guard++) {
@@ -273,14 +277,14 @@ function publicState(game, viewerId) {
   const me = viewerId ? game.players[viewerId] : null;
   const players = Object.values(game.players)
     .filter(p => p.status !== 'declined' || p.id === viewerId)
-    .map(p => ({ id: p.id, name: p.name, score: p.score, status: p.status, isHost: p.id === game.hostId, leftReason: p.leftReason || null }));
+    .map(p => ({ id: p.id, name: p.name, score: p.score, misses: p.misses || 0, status: p.status, isHost: p.id === game.hostId, leftReason: p.leftReason || null }));
   return {
     id: game.id, name: game.name, status: game.status, cols: game.cols, rows: game.rows, pieceCount: game.pieceCount, seed: game.seed,
     hostId: game.hostId, players, order: game.order, turn: game.turn, turnSeq: game.turnSeq,
     placed: game.placed, winners: game.winners, result: game.result, events: game.events.slice(-15),
     maxPlayers: MAX_PLAYERS, minPlayers: MIN_PLAYERS,
     turnHours: game.turnHours || DEFAULT_TURN_HOURS, hourMs: HOUR, warnBeforeHours: WARN_BEFORE_HOURS,
-    turnDeadline: game.status === 'playing' && game.turnStartedAt ? game.turnStartedAt + (game.turnHours || DEFAULT_TURN_HOURS) * HOUR : null,
+    turnDeadline: game.status === 'playing' && game.turnStartedAt && activePlayers(game).length > 1 ? game.turnStartedAt + (game.turnHours || DEFAULT_TURN_HOURS) * HOUR : null,
     serverNow: Date.now(), closedAt: game.closedAt || null, reason: game.reason || null, placedCount: game.placedCount ?? game.placed.length, deleted: !!game.deleted,
     you: me ? { id: me.id, name: me.name, status: me.status, isHost: me.id === game.hostId, email: me.email, push: !!me.push } : null
   };

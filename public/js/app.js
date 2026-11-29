@@ -34,11 +34,11 @@ const brand = `<a href="/" data-nav class="brand">${logo}<span>Multiplayer Puzzl
 function homeView() {
   app.innerHTML = `<div class="page">${brand}
     <div class="hero"><h1>A jigsaw you build together, one piece at a time.</h1>
-    <p>Upload a photo, invite up to four friends, and take turns over days. Get a piece right and you go again. Miss, and it's the next person's turn.</p></div>
+    <p>Upload a photo and play on your own, or invite up to four friends and take turns over days. Get a piece right and you go again. Miss, and it's the next person's turn.</p></div>
     <div class="row" style="margin-top:24px"><a href="/new" data-nav class="btn primary">Create a puzzle</a></div>
     <ul class="rules">
       <li><b>1</b><span>Pick a picture and how many pieces: 50, 100, 300 or 500.</span></li>
-      <li><b>2</b><span>Share the link, a QR code or an email invite. Ideal for two, up to five can play.</span></li>
+      <li><b>2</b><span>Play solo, or share the link, a QR code or an email invite. Ideal for two, up to five can play.</span></li>
       <li><b>3</b><span>Sort your own pieces any time. On your turn, drop one on the board.</span></li>
       <li><b>4</b><span>Most correct pieces when the puzzle is finished wins.</span></li>
     </ul></div>`;
@@ -307,7 +307,6 @@ class GameController {
   lobbyView() {
     const s = this.state, you = s.you;
     const active = s.players.filter(p => p.status === 'active');
-    const canStart = active.length >= s.minPlayers;
     app.innerHTML = `<div class="page">${brand}
       <h1>${esc(s.name)}</h1>
       <p class="hint" style="font-size:16px">${s.pieceCount} pieces · ${s.turnHours} hours per turn · waiting for players</p>
@@ -317,7 +316,7 @@ class GameController {
           <ul class="player-list">${active.map(p => `<li>${avatar(p)}<span>${esc(p.name)}${p.id === you.id ? ' (you)' : ''}</span>${p.isHost ? '<span class="tag host">host</span>' : ''}
             ${you.isHost && p.id !== you.id ? `<button class="btn small ghost danger" style="margin-left:auto" data-remove="${p.id}">Remove</button>` : ''}</li>`).join('')}</ul>
           ${you.isHost
-            ? `<button class="btn primary block" data-start ${canStart ? '' : 'aria-disabled="true"'}>Start the game</button><div class="hint">${canStart ? 'Turn order is picked at random when you start.' : 'You need at least 2 players to start. Invite someone below.'}</div>`
+            ? `<button class="btn primary block" data-start>${active.length === 1 ? 'Play on my own' : 'Start the game'}</button><div class="hint">${active.length === 1 ? 'Or invite friends below first. Friends can also join later, if you let them in.' : 'Turn order is picked at random when you start.'}</div>`
             : `<div class="status-line"><span class="spinner"></span> Waiting for the host to start</div>`}
         </div>
         <div class="card"><h3>Invite friends</h3>${this.inviteHtml(you.isHost)}</div>
@@ -446,11 +445,13 @@ class GameController {
     const everyone = s.players.filter(p => p.status === 'active' || p.status === 'left').sort((a, b) => b.score - a.score);
     const winners = new Set(s.winners);
     const names = s.winners.map(w => (s.players.find(p => p.id === w) || {}).name).filter(Boolean);
-    const headline = s.result === 'draw' ? `It's a draw between ${names.join(' and ')}!` : `${names[0]} wins!`;
+    const me = s.players.find(p => s.you && p.id === s.you.id);
+    const headline = s.result === 'solo' ? `You finished all ${s.pieceCount} pieces with ${me ? me.misses : 0} wrong ${me && me.misses === 1 ? 'try' : 'tries'}.`
+      : s.result === 'draw' ? `It's a draw between ${names.join(' and ')}!` : `${names[0]} wins!`;
     const ov = document.createElement('div');
     ov.className = 'overlay'; ov.dataset.final = '';
     ov.innerHTML = `<div class="sheet" role="dialog" aria-label="Final results"><h2>Puzzle complete</h2><p style="font-size:18px;margin:0">${esc(headline)}</p>
-      <ol class="final-list">${everyone.map(p => `<li class="${winners.has(p.id) ? 'win' : ''}">${avatar(p)}<span>${esc(p.name)}</span>${p.status === 'left' ? '<span class="tag">left game</span>' : ''}${winners.has(p.id) ? '<span class="tag host">' + (s.result === 'draw' ? 'draw' : 'winner') + '</span>' : ''}<span class="pts">${p.score}</span></li>`).join('')}</ol>
+      <ol class="final-list">${everyone.map(p => `<li class="${winners.has(p.id) ? 'win' : ''}">${avatar(p)}<span>${esc(p.name)}</span>${p.status === 'left' ? '<span class="tag">left game</span>' : ''}${winners.has(p.id) && s.result !== 'solo' ? '<span class="tag host">' + (s.result === 'draw' ? 'draw' : 'winner') + '</span>' : ''}<span class="pts">${p.score}</span></li>`).join('')}</ol>
       <div class="row"><button class="btn ghost" data-close>View the board</button><a href="/new" data-nav class="btn primary">New puzzle</a></div></div>`;
     document.body.appendChild(ov);
     ov.querySelector('[data-close]').onclick = () => ov.remove();

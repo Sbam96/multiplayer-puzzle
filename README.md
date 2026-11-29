@@ -1,19 +1,20 @@
 # Multiplayer Puzzle (MVP1)
 
-A turn-based jigsaw for 2 to 5 friends, played over days. The host uploads a picture and picks 50, 100, 300 or 500 pieces. Players take turns dropping pieces on the board. A correct piece scores a point and earns another go. A wrong one goes back to your tray and passes the turn. Most correct pieces wins, and level scores are a draw.
+A turn-based jigsaw to play on your own or with up to 5 friends, over days. The host uploads a picture and picks 50, 100, 300 or 500 pieces. Players take turns dropping pieces on the board. A correct piece scores a point and earns another go. A wrong one goes back to your tray and passes the turn. Most correct pieces wins, and level scores are a draw.
 
 ## What's in MVP1
 
 | Area | How it works |
 | --- | --- |
 | Create | Any JPEG, PNG or phone photo. It is checked on the device by NSFW.js before upload, cropped to fit the grid exactly, then cut into real jigsaw shapes. |
-| Invite | Share link, QR code or email invite. 5 players max, at least 2 to start. Turn order is random. |
+| Invite | Share link, QR code or email invite. 5 players max. You can also play on your own: a wrong piece just goes back to your tray and you try again, and solo games have no time limit. Turn order is random. |
 | Late joiners | They join through the link and wait until the host lets them in. They go to the end of the turn order. |
 | Sorting | Each player has their own tray, saved in their browser. You can sort any time, even when it isn't your turn. Hold a piece briefly on a phone to pick it up; a quick swipe scrolls. |
 | Tray zoom | The tray zooms on its own, separately from the board: **− / +** buttons, pinch on a phone, or ctrl + scroll on a computer. A piece resizes to match when you drag it onto the board. |
 | Sort into rows | **Sort ▾** sets your pieces out in neat, labelled rows: *corners & edges first* (Corners, Edges, Middle) or *by colour* (one row group per colour family). The rows reflow to fit when you zoom. Moving a piece by hand keeps it where you put it. **Shuffle** goes back to a loose pile. |
 | Inspect | Double-tap (or double-click) a piece to see it large and sharp, with whether it's a corner, edge or middle piece. |
-| Turns | Dropping a piece on the board is your attempt. Dropping it back in your own tray is free. |
+| Turns | Dropping a piece on the board is your attempt. It drops into the highlighted square. Dropping it back in your own tray is free. On a phone, the piece floats above your finger and stays big enough to see, and the board scrolls when you drag near its edge. |
+| Faint picture | The picture shows faintly on the board as a guide. **Faint** turns it on or off (remembered per device). **Picture** shows the full picture. |
 | Alerts | If you have the game open, you get a 5-4-3-2-1 countdown. If not, you get an email, plus a push alert if you turned those on. Extra turns send nothing. |
 | Time per turn | The host picks 6, 12, 24 or 48 hours (default 12). Any move restarts the clock. The current player gets a reminder 2 hours before. If time runs out, their turn is skipped. If every player is skipped in a row, the game closes: everyone with an email gets the final results, and the game and its picture are deleted. Opening the link afterwards just shows the results. |
 | Saving | Every move is saved on the server as it happens. The game shows **✓ Saved**, or **Reconnecting…** if the connection drops. |

@@ -3,6 +3,8 @@ import { esc, toast, avatar, store, icons } from './ui.js';
 
 const SP = 1.75;   // loose-pile spacing between pieces, in cell units
 const SPR = 1.62;  // tidy-rows spacing
+const LIFT = 30;     // touch: the piece floats this far above your finger so you can see it
+const MIN_TOUCH_CELL = 46; // touch: a dragged piece never shrinks below this many pixels per cell
 const HOLD_MS = 170; // touch: hold this long to pick a piece up (a quick swipe scrolls instead)
 const ZOOM = { board: [12, 160], tray: [20, 220] };
 
@@ -40,10 +42,11 @@ export class PlayView {
         <div class="table">
           <section class="zone board-zone">
             <div class="zone-head"><span>Board</span><span class="spacer"></span>
+              <button class="btn small" data-ghost aria-pressed="true" title="Show the picture faintly on the board">Faint</button>
               <button class="btn small" data-ref>Picture</button>
               <div class="zoom" aria-label="Board zoom"><button data-zoom="board:-1" aria-label="Zoom board out">−</button><button data-zoom="board:1" aria-label="Zoom board in">+</button></div>
             </div>
-            <div class="scroller" data-board-scroll><div class="board-wrap"><div class="board" data-board></div></div></div>
+            <div class="scroller" data-board-scroll><div class="board-wrap"><div class="board" data-board><div class="ghost" data-ghostimg></div><div class="snapcell hidden" data-snap></div></div></div></div>
             <img class="refpic hidden" data-refpic alt="The finished picture">
           </section>
           <section class="zone tray-zone" data-tray-zone>
@@ -78,6 +81,13 @@ export class PlayView {
     this.onDocClick = e => { if (!e.target.closest('.sortwrap')) { menu.classList.add('hidden'); sortBtn.setAttribute('aria-expanded', 'false'); } };
     document.addEventListener('click', this.onDocClick);
     root.querySelectorAll('[data-arrange]').forEach(b => b.onclick = () => { menu.classList.add('hidden'); this.arrange(b.dataset.arrange); });
+    // faint picture on the board, on by default, remembered per device
+    this.ghostOn = store.get('pz:ghost') !== false;
+    const gb = this.$('[data-ghost]');
+    const applyGhost = () => { this.boardEl.classList.toggle('ghost-on', this.ghostOn); gb.setAttribute('aria-pressed', this.ghostOn); };
+    gb.onclick = () => { this.ghostOn = !this.ghostOn; store.set('pz:ghost', this.ghostOn); applyGhost(); };
+    this.$('[data-ghostimg]').style.backgroundImage = `url("${ctx.imageUrl}")`;
+    applyGhost();
     const ref = this.$('[data-refpic]');
     ref.src = ctx.imageUrl;
     this.$('[data-ref]').onclick = () => ref.classList.toggle('hidden');
@@ -90,7 +100,7 @@ export class PlayView {
     window.addEventListener('resize', this.onResize);
     this.onKey = e => { if (e.key === 'Escape') document.querySelector('.overlay[data-inspect]')?.remove(); };
     document.addEventListener('keydown', this.onKey);
-    this.boardEl.innerHTML = '<div style="color:#fff;padding:24px;opacity:.8">Cutting the pieces…</div>';
+    this.boardEl.insertAdjacentHTML('beforeend', '<div data-cutting style="position:relative;color:#fff;padding:24px;opacity:.8">Cutting the pieces…</div>');
     this.ready = this.loadPieces().then(() => this.update(this.state));
     this.clock = setInterval(() => this.renderClock(), 20000);
     this.lastEventT = (state.events || []).reduce((m, e) => Math.max(m, e.t), 0);
@@ -119,12 +129,13 @@ export class PlayView {
     const { cols, rows, seed } = this.state;
     this.shapes = makeShapes(cols, rows, seed);
     this.pieces = renderPieces(img, this.shapes);
-    this.boardEl.innerHTML = '';
+    this.boardEl.querySelector('[data-cutting]')?.remove();
     const total = cols * rows;
     // board starts fitted to view; the tray starts at a comfortable handling size
     const bw = this.boardScroll.clientWidth - 48, bh = this.boardScroll.clientHeight - 48;
     const fit = Math.floor(Math.min(bw / cols, bh / rows));
-    this.S = Math.max(16, Math.min(90, fit));
+    const coarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+    this.S = Math.max(coarse ? 28 : 16, Math.min(90, fit)); // on phones keep squares big enough to hit; the board scrolls
     const saved = store.get(this.trayKey);
     const ok = saved && (saved.v === 1 || saved.v === 2) && saved.cols === cols;
     this.T = ok && saved.T ? saved.T : Math.max(total >= 300 ? 36 : 44, Math.min(80, this.S));
@@ -320,7 +331,7 @@ export class PlayView {
       if (!this.state.you || this.state.you.status !== 'active' || this.state.status === 'finished') return;
       const id = +el.dataset.id;
       if (this.awaiting === id) return;
-      const d = { el, id, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, t0: Date.now(), active: false, moved: 0 };
+      const d = { el, id, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, t0: Date.now(), active: false, moved: 0, touch: e.pointerType !== 'mouse' };
       this.drag = d;
       // listen on the window so the drag survives the piece moving between containers
       const move = ev => {
@@ -346,7 +357,7 @@ export class PlayView {
         if (ev.pointerId !== d.pointerId) return;
         cleanup();
         if (this.drag !== d) return;
-        if (d.active) { this.drag = null; this.boardEl.classList.remove('droptarget'); this.returnToTray(d.el, d.id); }
+        if (d.active) { this.drag = null; this.showSnap(null); this.returnToTray(d.el, d.id); }
         else this.cancelHold();
       };
       const cleanup = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cancel); };
@@ -375,6 +386,7 @@ export class PlayView {
     const r = d.el.getBoundingClientRect();
     d.ox = d.sx - r.left; d.oy = d.sy - r.top;
     d.scale = this.T;
+    if (d.touch) this.liftOffsets(d);
     d.active = true;
     d.el.classList.add('dragging');
     document.body.appendChild(d.el);
@@ -382,19 +394,57 @@ export class PlayView {
     this.moveDrag(e);
   }
 
+  // On touch the piece sits centred just above the finger, so the finger never hides it.
+  liftOffsets(d) {
+    const size = (1 + 2 * M) * d.scale;
+    d.ox = size / 2; d.oy = size / 2 + LIFT + size * 0.25;
+  }
+
   moveDrag(e) {
     const d = this.drag;
+    const sr = this.boardScroll.getBoundingClientRect();
     // the piece grows or shrinks to match whichever area it's over (board and tray zoom separately)
-    const overBoard = this.inRect([e.clientX, e.clientY], this.boardScroll.getBoundingClientRect());
-    const want = overBoard ? this.S : this.T;
+    const overBoard = this.inRect([e.clientX, e.clientY - (d.touch ? LIFT : 0)], sr);
+    const want = overBoard ? (d.touch ? Math.max(this.S, MIN_TOUCH_CELL) : this.S) : this.T;
     if (want !== d.scale) {
       const k = want / d.scale;
-      d.ox *= k; d.oy *= k; d.scale = want;
+      d.scale = want;
+      if (d.touch) this.liftOffsets(d); else { d.ox *= k; d.oy *= k; }
       const size = (1 + 2 * M) * want;
       d.el.style.width = size + 'px'; d.el.style.height = size + 'px';
     }
     d.el.style.left = (e.clientX - d.ox) + 'px'; d.el.style.top = (e.clientY - d.oy) + 'px';
-    this.boardEl.classList.toggle('droptarget', this.pieceOverBoard(d.el) && this.isMyTurn() && !this.countdownActive);
+    // nudge the board along when dragging near its edge (after a moment, so entering from the tray doesn't scroll it)
+    if (overBoard) {
+      d.boardSince = d.boardSince || Date.now();
+      if (Date.now() - d.boardSince > 350) {
+        const edge = 40, step = 12;
+        const dx = e.clientX < sr.left + edge ? -step : e.clientX > sr.right - edge ? step : 0;
+        const dy = e.clientY < sr.top + edge ? -step : e.clientY > sr.bottom - edge ? step : 0;
+        if (dx || dy) this.boardScroll.scrollBy(dx, dy);
+      }
+    } else d.boardSince = 0;
+    this.showSnap(d.el);
+  }
+
+  // The board cell a dragged piece would drop into (its centre's nearest cell), or null.
+  snapTarget(el) {
+    if (!this.pieceOverBoard(el)) return null;
+    const [cx, cy] = this.pieceCenter(el), br = this.boardEl.getBoundingClientRect();
+    const { cols, rows } = this.state;
+    const col = Math.max(0, Math.min(cols - 1, Math.round((cx - br.left) / this.S - 0.5)));
+    const row = Math.max(0, Math.min(rows - 1, Math.round((cy - br.top) / this.S - 0.5)));
+    return { col, row };
+  }
+
+  showSnap(el) {
+    const snap = this.$('[data-snap]');
+    const t = el && this.isMyTurn() && !this.countdownActive ? this.snapTarget(el) : null;
+    this.boardEl.classList.toggle('droptarget', !!t);
+    if (!t) { snap.classList.add('hidden'); return; }
+    const S = this.S;
+    Object.assign(snap.style, { left: t.col * S + 'px', top: t.row * S + 'px', width: S + 'px', height: S + 'px' });
+    snap.classList.remove('hidden');
   }
 
   pieceCenter(el) { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
@@ -406,15 +456,18 @@ export class PlayView {
 
   endDrag(e) {
     const d = this.drag; this.drag = null;
-    this.boardEl.classList.remove('droptarget');
+    this.showSnap(null);
     const el = d.el, id = d.id;
     const [cx, cy] = this.pieceCenter(el);
     if (this.pieceOverBoard(el)) {
       if (this.state.status !== 'playing') { toast('The game has not started yet.'); return this.returnToTray(el, id); }
       if (!this.isMyTurn()) { toast("It's not your turn yet. Your pieces are safe."); return this.returnToTray(el, id); }
       if (this.countdownActive) { toast('Get ready… your turn starts in a moment.'); return this.returnToTray(el, id); }
+      // drop into the highlighted cell
+      const t = this.snapTarget(el);
+      const x = t.col, y = t.row;
       const br = this.boardEl.getBoundingClientRect();
-      const x = (cx - br.left) / this.S - 0.5, y = (cy - br.top) / this.S - 0.5;
+      Object.assign(el.style, { width: (1 + 2 * M) * this.S + 'px', height: (1 + 2 * M) * this.S + 'px', left: br.left + (x - M) * this.S + 'px', top: br.top + (y - M) * this.S + 'px' });
       this.awaiting = id;
       el.classList.add('pending');
       this.ctx.socket.emit('place', { pieceId: id, x, y }, res => {
@@ -427,7 +480,7 @@ export class PlayView {
         } else {
           this.returnToTray(el, id);
           const next = this.state.players.find(p => p.id === this.state.turn);
-          toast(next && next.id !== this.me ? `Not quite. ${next.name}'s turn now.` : 'Not quite.', 'bad');
+          toast(next && next.id !== this.me ? `Not quite. ${next.name}'s turn now.` : 'Not quite. Try again.', 'bad');
         }
       });
       return;

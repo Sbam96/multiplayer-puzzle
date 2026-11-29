@@ -115,9 +115,7 @@ async function whoseTurn(players) {
   check('AC1.3', v[0] === false && v[1] === true, 'filter blocks explicit scores and passes neutral ones');
 
   // ---------- AC2 inviting ----------
-  await hp.click('[data-start]', { force: true });
-  await sleep(400);
-  check('AC2.5', /at least 2 players/i.test(await hp.locator('#toasts').textContent()), 'host cannot start alone');
+  check('AC2.5', /Play on my own/.test(await hp.locator('[data-start]').textContent()), 'host on their own is offered "Play on my own" (solo play)');
   const qr = await fetch(`${BASE}/api/games/${gameId}/qr.svg`);
   check('AC2.1', qr.status === 200 && (await qr.text()).includes('<svg'), 'QR code generated');
   await hp.fill('[data-invite] input', 'friend@example.com');
