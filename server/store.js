@@ -49,8 +49,10 @@ function pgConfig(raw, passwordOverride) {
   let s = String(raw || '').trim().replace(/^DATABASE_URL\s*=\s*/i, '').trim();
   if (/^(['"]).*\1$/s.test(s)) s = s.slice(1, -1).trim();
   const at = s.search(/postgres(?:ql)?:\/\//i);
-  if (at >= 0) {
-    let rest = s.slice(at).replace(/^postgres(?:ql)?:\/\//i, '');
+  // also accept the string with its "postgresql://" start missing: user:password@host:port/db
+  const bare = at < 0 && /^[^\s@/]+:.*@[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/|$)/i.test(s);
+  if (at >= 0 || bare) {
+    let rest = bare ? s : s.slice(at).replace(/^postgres(?:ql)?:\/\//i, '');
     if (/^[^@]*['"]\s*$/.test(rest) || /['"]$/.test(rest)) rest = rest.replace(/['"]+\s*$/, ''); // e.g. psql "postgresql://..."
     const cut = rest.lastIndexOf('@');
     const creds = cut >= 0 ? rest.slice(0, cut) : '';
@@ -77,7 +79,10 @@ class PgStore {
     if (!cfg) {
       const v = String(url || '').trim();
       throw new Error(`DATABASE_URL isn't a database connection string. It should start with postgresql:// (Supabase → Connect → Session pooler). ` +
-        `What's there is ${v.length} characters long, ${/^['"]/.test(v) ? 'starts with a quote mark, ' : ''}${/postgres/i.test(v) ? 'mentions postgres' : 'does not mention postgres'}.`);
+        `What's there: ${v.length} characters; ` + [
+          /^['"]/.test(v) && 'starts with a quote mark', /\s/.test(v) && 'contains spaces', v.includes('://') ? 'has ://' : 'no ://',
+          v.includes('@') ? 'has @' : 'no @', /supabase/i.test(v) ? 'mentions supabase' : 'no supabase address', /pooler/i.test(v) && 'mentions pooler',
+          /^https?:/i.test(v) && 'looks like a web address (the project URL, not the database string)'].filter(Boolean).join(', ') + '.');
     }
     if (cfg.password && /^\[.*\]$/.test(cfg.password)) throw new Error('DATABASE_URL still has the [YOUR-PASSWORD] placeholder. Put your database password in its place, or set DATABASE_PASSWORD.');
     const local = /^(localhost|127\.0\.0\.1)$/.test(cfg.host);
