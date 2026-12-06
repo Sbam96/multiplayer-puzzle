@@ -9,7 +9,9 @@ const notify = require('./notify');
 const { isProfane } = require('./words');
 
 const PORT = process.env.PORT || 3000;
-const store = createStore();
+let store;
+try { store = createStore(); }
+catch (err) { console.error('Failed to start: ' + err.message); process.exit(1); }
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e6 });

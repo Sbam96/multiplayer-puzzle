@@ -42,18 +42,46 @@ class FileStore {
 // Reads a postgres://user:password@host:port/db string without tripping over symbols in the password
 // (@ # / [ ] etc). If DATABASE_PASSWORD is set, it wins over whatever is in the string, so a
 // "[YOUR-PASSWORD]" placeholder left in the string is fine.
-function pgConfig(url, passwordOverride) {
-  const m = /^postgres(?:ql)?:\/\/([^:/]+):(.*)@([^@/:?]+)(?::(\d+))?(?:\/([^?]*))?(?:\?.*)?$/.exec(String(url).trim());
-  if (!m) return { connectionString: url };
+// Accepts the formats Supabase's Connect panel offers: a postgresql:// string (also inside quotes,
+// after "DATABASE_URL=", or as JDBC with ?user=&password=), or "host=... user=... password=..." pairs.
+function pgConfig(raw, passwordOverride) {
   const dec = s => { try { return decodeURIComponent(s); } catch { return s; } };
-  return { user: dec(m[1]), password: passwordOverride || dec(m[2]), host: m[3], port: Number(m[4] || 5432), database: dec(m[5] || 'postgres') };
+  let s = String(raw || '').trim().replace(/^DATABASE_URL\s*=\s*/i, '').trim();
+  if (/^(['"]).*\1$/s.test(s)) s = s.slice(1, -1).trim();
+  const at = s.search(/postgres(?:ql)?:\/\//i);
+  if (at >= 0) {
+    let rest = s.slice(at).replace(/^postgres(?:ql)?:\/\//i, '');
+    if (/^[^@]*['"]\s*$/.test(rest) || /['"]$/.test(rest)) rest = rest.replace(/['"]+\s*$/, ''); // e.g. psql "postgresql://..."
+    const cut = rest.lastIndexOf('@');
+    const creds = cut >= 0 ? rest.slice(0, cut) : '';
+    const where = cut >= 0 ? rest.slice(cut + 1) : rest;
+    const m = /^([^/:?\s]+)(?::(\d+))?(?:\/([^?\s]*))?(?:\?(\S*))?/.exec(where);
+    if (m && m[1]) {
+      const q = new URLSearchParams(m[4] || '');
+      const ci = creds.indexOf(':');
+      const user = ci >= 0 ? creds.slice(0, ci) : creds;
+      const pass = ci >= 0 ? creds.slice(ci + 1) : '';
+      return { user: dec(user || q.get('user') || 'postgres'), password: passwordOverride || dec(pass || q.get('password') || ''), host: m[1], port: Number(m[2] || 5432), database: dec(m[3] || 'postgres') };
+    }
+  }
+  const kv = {};
+  for (const [, k, v] of s.matchAll(/(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|"[^"]*"|\S+)/g)) kv[k.toLowerCase()] = v.replace(/^['"]|['"]$/g, '');
+  if (kv.host) return { user: kv.user || 'postgres', password: passwordOverride || kv.password || '', host: kv.host, port: Number(kv.port || 5432), database: kv.dbname || kv.database || 'postgres' };
+  return null;
 }
 
 class PgStore {
   constructor(url) {
     const { Pool } = require('pg');
     const cfg = pgConfig(url, process.env.DATABASE_PASSWORD);
-    const local = /^(localhost|127\.0\.0\.1)$/.test(cfg.host || '') || /localhost|127\.0\.0\.1|\/tmp|host=\//.test(cfg.connectionString || '');
+    if (!cfg) {
+      const v = String(url || '').trim();
+      throw new Error(`DATABASE_URL isn't a database connection string. It should start with postgresql:// (Supabase → Connect → Session pooler). ` +
+        `What's there is ${v.length} characters long, ${/^['"]/.test(v) ? 'starts with a quote mark, ' : ''}${/postgres/i.test(v) ? 'mentions postgres' : 'does not mention postgres'}.`);
+    }
+    if (cfg.password && /^\[.*\]$/.test(cfg.password)) throw new Error('DATABASE_URL still has the [YOUR-PASSWORD] placeholder. Put your database password in its place, or set DATABASE_PASSWORD.');
+    const local = /^(localhost|127\.0\.0\.1)$/.test(cfg.host);
+    console.log(`Database: ${cfg.user}@${cfg.host}:${cfg.port}/${cfg.database}`); // never logs the password
     this.pool = new Pool({ ...cfg, ssl: local ? false : { rejectUnauthorized: false }, max: 5 });
   }
   async init() {
