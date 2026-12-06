@@ -56,6 +56,7 @@ Render's free plan blocks normal email (SMTP), so the app sends through Brevo's 
 | Variable | Value |
 | --- | --- |
 | `DATABASE_URL` | the Supabase session pooler string |
+| `DATABASE_PASSWORD` | optional: your database password. If set, it's used instead of whatever password is in the string, so you can leave `[YOUR-PASSWORD]` in it. Symbols in the password are fine either way. |
 | `BREVO_API_KEY` | your Brevo API key |
 | `EMAIL_FROM` | the sender address you verified in Brevo |
 | `EMAIL_FROM_NAME` | `Multiplayer Puzzle` (optional) |

@@ -39,11 +39,22 @@ class FileStore {
   async setMeta(key, value) { await fs.promises.writeFile(path.join(this.dir, 'meta-' + safe(key) + '.json'), JSON.stringify(value)); }
 }
 
+// Reads a postgres://user:password@host:port/db string without tripping over symbols in the password
+// (@ # / [ ] etc). If DATABASE_PASSWORD is set, it wins over whatever is in the string, so a
+// "[YOUR-PASSWORD]" placeholder left in the string is fine.
+function pgConfig(url, passwordOverride) {
+  const m = /^postgres(?:ql)?:\/\/([^:/]+):(.*)@([^@/:?]+)(?::(\d+))?(?:\/([^?]*))?(?:\?.*)?$/.exec(String(url).trim());
+  if (!m) return { connectionString: url };
+  const dec = s => { try { return decodeURIComponent(s); } catch { return s; } };
+  return { user: dec(m[1]), password: passwordOverride || dec(m[2]), host: m[3], port: Number(m[4] || 5432), database: dec(m[5] || 'postgres') };
+}
+
 class PgStore {
   constructor(url) {
     const { Pool } = require('pg');
-    const local = /localhost|127\.0\.0\.1|\/tmp|host=\//.test(url);
-    this.pool = new Pool({ connectionString: url, ssl: local ? false : { rejectUnauthorized: false }, max: 5 });
+    const cfg = pgConfig(url, process.env.DATABASE_PASSWORD);
+    const local = /^(localhost|127\.0\.0\.1)$/.test(cfg.host || '') || /localhost|127\.0\.0\.1|\/tmp|host=\//.test(cfg.connectionString || '');
+    this.pool = new Pool({ ...cfg, ssl: local ? false : { rejectUnauthorized: false }, max: 5 });
   }
   async init() {
     await this.pool.query(`
@@ -88,4 +99,4 @@ function createStore() {
   return new FileStore(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
 }
 
-module.exports = { createStore };
+module.exports = { createStore, pgConfig };
