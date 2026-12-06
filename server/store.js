@@ -98,9 +98,43 @@ class PgStore {
     if (cfg.password && /^\[.*\]$/.test(cfg.password)) throw new Error('DATABASE_URL still has the [YOUR-PASSWORD] placeholder. Put your database password in its place, or set DATABASE_PASSWORD.');
     const local = /^(localhost|127\.0\.0\.1)$/.test(cfg.host);
     console.log(`Database: ${cfg.user}@${cfg.host}:${cfg.port}/${cfg.database}`); // never logs the password
-    this.pool = new Pool({ ...cfg, ssl: local ? false : { rejectUnauthorized: false }, max: 5 });
+    this.cfg = cfg;
+    this.Pool = Pool;
+    this.pool = new Pool({ ...cfg, ssl: local ? false : { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 10000 });
   }
+
+  // Supabase's "direct connection" address (db.<project>.supabase.co) only works over IPv6, which
+  // Render can't use. If that's what we were given, find the project's session pooler instead.
+  async connect() {
+    try { await this.pool.query('select 1'); return; }
+    catch (err) {
+      const m = /^db\.([a-z0-9]+)\.supabase\.co$/i.exec(this.cfg.host || '');
+      if (!m || !/ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timeout/i.test(err.code + ' ' + err.message)) throw err;
+      const ref = m[1];
+      console.log('The direct Supabase address is not reachable from here (IPv6 only). Looking for your project\'s session pooler…');
+      await this.pool.end().catch(() => {});
+      const regions = ['eu-west-2', 'eu-west-1', 'eu-west-3', 'eu-central-1', 'eu-central-2', 'eu-north-1', 'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2',
+        'ca-central-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1', 'ap-northeast-2', 'ap-south-1', 'sa-east-1'];
+      for (const region of regions) for (const prefix of ['aws-0', 'aws-1']) {
+        const host = `${prefix}-${region}.pooler.supabase.com`;
+        const pool = new this.Pool({ host, port: 5432, user: `postgres.${ref}`, password: this.cfg.password, database: this.cfg.database, ssl: { rejectUnauthorized: false }, max: 5, connectionTimeoutMillis: 6000 });
+        try {
+          await pool.query('select 1');
+          this.pool = pool;
+          console.log(`Connected through the session pooler: postgres.${ref}@${host}:5432. To skip this search, set DATABASE_URL to the Session pooler string.`);
+          return;
+        } catch (e) {
+          await pool.end().catch(() => {});
+          if (/password authentication failed/i.test(e.message)) throw new Error('Found your Supabase project, but the database password was refused. Check DATABASE_PASSWORD (or the password in DATABASE_URL).');
+          // "Tenant or user not found" means wrong region: keep looking
+        }
+      }
+      throw new Error('Could not reach your Supabase database. In Supabase, click Connect, copy the "Session pooler" string, and put it in DATABASE_URL on Render.');
+    }
+  }
+
   async init() {
+    await this.connect();
     await this.pool.query(`
       create table if not exists puzzle_games (id text primary key, data jsonb not null, updated_at timestamptz default now());
       create table if not exists puzzle_images (id text primary key, image bytea not null);
