@@ -66,9 +66,20 @@ function pgConfig(raw, passwordOverride) {
       return { user: dec(user || q.get('user') || 'postgres'), password: passwordOverride || dec(pass || q.get('password') || ''), host: m[1], port: Number(m[2] || 5432), database: dec(m[3] || 'postgres') };
     }
   }
+  // "host=... user=..." or "host: ... user: ..." pairs
   const kv = {};
-  for (const [, k, v] of s.matchAll(/(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|"[^"]*"|\S+)/g)) kv[k.toLowerCase()] = v.replace(/^['"]|['"]$/g, '');
-  if (kv.host) return { user: kv.user || 'postgres', password: passwordOverride || kv.password || '', host: kv.host, port: Number(kv.port || 5432), database: kv.dbname || kv.database || 'postgres' };
+  for (const [, k, v] of s.matchAll(/(\w+)\s*[=:]\s*('(?:[^'\\]|\\.)*'|"[^"]*"|[^\s,;]+)/g)) kv[k.toLowerCase()] = v.replace(/^['"]|['"]$/g, '');
+  const host = kv.host || kv.hostname || kv.server;
+  if (host) return { user: kv.user || kv.username || 'postgres', password: passwordOverride || kv.password || '', host, port: Number(kv.port || 5432), database: kv.dbname || kv.database || kv.db || 'postgres' };
+  // separate pieces on one line, e.g. "aws-0-eu-west-2.pooler.supabase.com 5432 postgres postgres.abcd"
+  const words = s.split(/[\s,;|]+/).filter(Boolean);
+  const hostWord = words.find(w => /^[a-z0-9-]+(\.[a-z0-9-]+)+\.[a-z]{2,}$/i.test(w) && /supabase|pooler|postgres|db\./i.test(w));
+  if (hostWord) {
+    const others = words.filter(w => w !== hostWord);
+    const port = others.find(w => /^\d{2,5}$/.test(w));
+    const user = others.find(w => /^postgres\.[a-z0-9]+$/i.test(w)) || 'postgres';
+    return { user, password: passwordOverride || '', host: hostWord, port: Number(port || 5432), database: 'postgres' };
+  }
   return null;
 }
 
