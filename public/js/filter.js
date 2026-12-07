@@ -1,29 +1,29 @@
 // In-browser picture check with NSFW.js. Nothing leaves the device until it passes.
+// It runs in a background worker, so the page stays responsive while it loads and checks.
 // It's a filter, not a guarantee, so the thresholds lean on the cautious side.
-let modelPromise = null;
+let worker = null, seq = 0;
+const waiting = new Map();
 
-function loadScript(src) {
-  return new Promise((res, rej) => {
-    if (document.querySelector(`script[src="${src}"]`)) return res();
-    const s = document.createElement('script');
-    s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src));
-    document.head.appendChild(s);
+function getWorker() {
+  if (!worker) {
+    worker = new Worker('/js/filter-worker.js');
+    worker.onmessage = e => { const w = waiting.get(e.data.id); if (w) { waiting.delete(e.data.id); w(e.data); } };
+    worker.onerror = e => { for (const w of waiting.values()) w({ ok: false, error: e.message || 'worker failed' }); waiting.clear(); worker = null; };
+  }
+  return worker;
+}
+
+function ask(msg, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    const t = setTimeout(() => { waiting.delete(id); reject(new Error('The picture check took too long.')); }, timeoutMs);
+    waiting.set(id, r => { clearTimeout(t); r.ok ? resolve(r) : reject(new Error(r.error)); });
+    try { getWorker().postMessage({ id, ...msg }); } catch (e) { clearTimeout(t); waiting.delete(id); reject(e); }
   });
 }
 
-export function warmUp() {
-  if (!modelPromise) {
-    modelPromise = (async () => {
-      await loadScript('/vendor/nsfwjs.min.js');
-      await loadScript('/vendor/nsfw-model/model.min.js');
-      await loadScript('/vendor/nsfw-model/group1-shard1of1.min.js');
-      try { window.tf && window.tf.enableProdMode(); } catch {}
-      return window.nsfwjs.load('MobileNetV2');
-    })();
-    modelPromise.catch(() => { modelPromise = null; });
-  }
-  return modelPromise;
-}
+// Starts loading the model in the background (no effect on the page).
+export function warmUp() { return ask({ type: 'warm' }, 60000).catch(() => {}); }
 
 export function verdict(predictions) {
   const p = Object.fromEntries(predictions.map(x => [x.className, x.probability]));
@@ -32,8 +32,14 @@ export function verdict(predictions) {
   return { passed: !blocked, scores: { porn: +porn.toFixed(3), hentai: +hentai.toFixed(3), sexy: +sexy.toFixed(3) } };
 }
 
-export async function checkImage(canvas) {
-  const model = await warmUp();
-  const predictions = await model.classify(canvas, 5);
-  return verdict(predictions);
+// source: anything drawable (ImageBitmap, image, canvas). It's shrunk to 224px before checking.
+export async function checkImage(source) {
+  const w = source.width || source.naturalWidth, h = source.height || source.naturalHeight;
+  const k = 224 / Math.max(w, h);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  const image = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+  const r = await ask({ type: 'check', image }, 60000);
+  return verdict(r.predictions);
 }

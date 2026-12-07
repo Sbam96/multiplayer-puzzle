@@ -72,8 +72,10 @@ function createView() {
     </form></div>`;
   const $ = s => app.querySelector(s);
   const file = $('[data-file]');
-  let pieces = 100, turnHours = 12, img = null, filter = null, dataUrl = null, grid = null, checking = false;
-  warmUp().catch(() => {});
+  let pieces = 100, turnHours = 12, img = null, filter = null, grid = null, checking = false;
+  // start loading the picture check in the background; it runs in a worker so the page never freezes
+  setTimeout(() => warmUp(), 800);
+  const W = im => im.naturalWidth || im.width, H = im => im.naturalHeight || im.height;
   const openPicker = () => file.click();
   $('[data-drop]').onclick = openPicker;
   $('[data-drop]').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPicker(); } };
@@ -93,17 +95,16 @@ function createView() {
 
   // Crops the picture to the exact shape of the chosen grid, so every piece is square.
   function drawCrop() {
-    const aspect = img.naturalWidth / img.naturalHeight;
+    const aspect = W(img) / H(img);
     grid = gridFor(pieces, aspect);
     const target = grid.cols / grid.rows;
-    let sw = img.naturalWidth, sh = img.naturalHeight;
+    let sw = W(img), sh = H(img);
     if (aspect > target) sw = sh * target; else sh = sw / target;
-    const sx = (img.naturalWidth - sw) / 2, sy = (img.naturalHeight - sh) / 2;
+    const sx = (W(img) - sw) / 2, sy = (H(img) - sh) / 2;
     const scale = Math.min(1, 1600 / Math.max(sw, sh));
     const cv = $('[data-canvas]');
     cv.width = Math.round(sw * scale); cv.height = Math.round(sh * scale);
     cv.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
-    dataUrl = cv.toDataURL('image/jpeg', 0.85);
     const g = $('[data-grid]');
     g.setAttribute('viewBox', `0 0 ${grid.cols} ${grid.rows}`);
     let lines = '';
@@ -121,31 +122,52 @@ function createView() {
     const typeOk = ACCEPT.includes(f.type) || (!f.type && /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name));
     if (!typeOk) { err('That file is not a picture. Please choose a JPEG, PNG or a photo from your phone.'); return; }
     if (f.size > 30 * 1024 * 1024) { err('That picture is too large (30 MB max).'); return; }
-    const url = URL.createObjectURL(f);
-    const im = new Image();
-    try { im.src = url; await im.decode(); }
-    catch { err("We couldn't open that picture on this device. Try saving it as a JPEG or PNG first."); return; }
-    if (im.naturalWidth < 200 || im.naturalHeight < 200) { err('That picture is too small. Please use one at least 200 pixels across.'); return; }
+    status('<span class="spinner"></span> Opening the picture…');
+    $('[data-filter-status]').classList.remove('hidden');
+    let im = null;
+    // decode big phone photos in the background where the browser supports it (also respects rotation)
+    try { if (window.createImageBitmap) im = await createImageBitmap(f); } catch { im = null; }
+    if (!im) {
+      const url = URL.createObjectURL(f);
+      try { const el = new Image(); el.src = url; await el.decode(); im = el; }
+      catch { status('', 'hidden'); err("We couldn't open that picture on this device. Try saving it as a JPEG or PNG first."); return; }
+    }
+    if (W(im) < 200 || H(im) < 200) { status('', 'hidden'); err('That picture is too small. Please use one at least 200 pixels across.'); return; }
     img = im; filter = null;
     $('[data-drop]').classList.add('hidden'); $('[data-preview]').classList.remove('hidden'); $('[data-change]').classList.remove('hidden');
     drawCrop();
+    runCheck(im);
+  };
+
+  async function runCheck(im) {
     checking = true;
-    status('<span class="spinner"></span> Checking the picture…');
+    status('<span class="spinner"></span> Checking the picture… <span class="hint">(a few seconds)</span>');
     try {
-      const small = document.createElement('canvas');
-      const k = 320 / Math.max(im.naturalWidth, im.naturalHeight);
-      small.width = Math.round(im.naturalWidth * Math.min(1, k)); small.height = Math.round(im.naturalHeight * Math.min(1, k));
-      small.getContext('2d').drawImage(im, 0, 0, small.width, small.height);
-      const v = await checkImage(small);
+      const v = await checkImage(im);
       if (img !== im) return;
       filter = v;
       if (v.passed) status('✓ Picture looks good', 'ok');
-      else { status("✕ This picture can't be used. Please choose another one.", 'error'); }
+      else status("✕ This picture can't be used. Please choose another one.", 'error');
     } catch (e) {
       console.error(e);
-      if (img === im) { filter = null; status("Couldn't run the picture check. Check your connection and choose the picture again.", 'error'); }
-    } finally { checking = false; }
-  };
+      if (img !== im) return;
+      filter = null;
+      status(`Couldn't finish the picture check. <button type="button" class="btn small" data-retry>Try again</button>`, 'error');
+      $('[data-retry]').onclick = () => runCheck(im);
+    } finally { if (img === im) checking = false; }
+  }
+
+  // makes the upload only when needed, without blocking the page
+  function pictureData() {
+    const cv = $('[data-canvas]');
+    return new Promise((resolve, reject) => {
+      if (!cv.toBlob) return resolve(cv.toDataURL('image/jpeg', 0.85));
+      cv.toBlob(b => {
+        if (!b) return reject(new Error('Could not prepare the picture.'));
+        const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(r.error); r.readAsDataURL(b);
+      }, 'image/jpeg', 0.85);
+    });
+  }
 
   $('[data-form]').onsubmit = async e => {
     e.preventDefault();
@@ -160,6 +182,7 @@ function createView() {
     if (!filter.passed) return err("This picture can't be used. Please choose another one.");
     const btn = $('[data-submit]'); btn.disabled = true; btn.textContent = 'Creating…';
     try {
+      const dataUrl = await pictureData();
       const r = await fetch('/api/games', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ hostName, hostEmail, name: fd.get('name'), pieces, turnHours, cols: grid.cols, rows: grid.rows, image: dataUrl, filter }) });
       const j = await r.json();
