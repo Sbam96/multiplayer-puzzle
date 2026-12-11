@@ -1,12 +1,12 @@
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-export function toast(msg, kind = '') {
+export function toast(msg, kind = '', ms = 3200) {
   const box = document.getElementById('toasts');
   const t = document.createElement('div');
   t.className = 'toast ' + kind; t.textContent = msg;
   box.appendChild(t);
   while (box.children.length > 3) box.firstChild.remove();
-  setTimeout(() => t.remove(), 3200);
+  setTimeout(() => t.remove(), ms);
 }
 
 const COLORS = ['#c2562f', '#3f7d4e', '#3b6ea5', '#8a4fa3', '#b8862b', '#2f7f86', '#a33f5c'];

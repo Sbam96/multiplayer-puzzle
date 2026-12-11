@@ -474,13 +474,15 @@ export class PlayView {
         el.classList.remove('pending');
         this.awaiting = null;
         if (!res || !res.ok) { toast(res && res.error || 'That did not go through.', 'bad'); if (!this.placed.has(id)) this.returnToTray(el, id); return; }
+        const solo = this.state.players.filter(p => p.status === 'active').length <= 1;
         if (res.correct) {
           if (res.finished) toast('Last piece! The puzzle is complete.', 'good');
-          else toast('Nice one! Go again.', 'good');
+          else if (!solo) toast('Nice one! Go again.', 'good', 1600); // on your own the piece clicking in says it all
         } else {
           this.returnToTray(el, id);
           const next = this.state.players.find(p => p.id === this.state.turn);
-          toast(next && next.id !== this.me ? `Not quite. ${next.name}'s turn now.` : 'Not quite. Try again.', 'bad');
+          if (!solo && next && next.id !== this.me) toast(`Not quite. ${next.name}'s turn now.`, 'bad', 2200);
+          else toast('Not quite', 'bad', 1200);
         }
       });
       return;

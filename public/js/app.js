@@ -284,14 +284,16 @@ class GameController {
     const s = this.state, saved = store.get('pz:me') || {};
     const host = s.players.find(p => p.isHost);
     const late = s.status === 'playing';
+    const nobodyIn = late && s.players.every(p => p.status !== 'active');
     app.innerHTML = `<div class="page">${brand}
       <h1>Join ${esc(host ? host.name + "'s" : 'the')} puzzle</h1>
-      <p class="hint" style="font-size:16px">"${esc(s.name)}" · ${s.pieceCount} pieces · ${s.players.filter(p => p.status === 'active').length} of ${s.maxPlayers} players${late ? ' · already in progress, so the host will need to let you in' : ''}</p>
+      <p class="hint" style="font-size:16px">"${esc(s.name)}" · ${s.pieceCount} pieces · ${s.players.filter(p => p.status === 'active').length} of ${s.maxPlayers} players${nobodyIn ? '' : late ? ' · already in progress, so the host will need to let you in' : ''}</p>
+      ${nobodyIn ? `<p class="card" style="margin:0 0 16px">Coming back to your own game? Enter the same name you played with and you'll go straight back in.</p>` : ''}
       <form class="card stack" data-form>
         <label class="field"><span>Your name</span><input type="text" name="name" maxlength="24" autocomplete="nickname" value="${esc(saved.name || '')}" required></label>
         <label class="field"><span>Your email <small>(optional, so we can tell you when it's your turn)</small></span><input type="email" name="email" maxlength="120" autocomplete="email" value="${esc(saved.email || '')}"></label>
         <div class="error" data-error></div>
-        <button class="btn primary block" type="submit">${late ? 'Ask to join' : 'Join game'}</button>
+        <button class="btn primary block" type="submit">${nobodyIn ? 'Continue' : late ? 'Ask to join' : 'Join game'}</button>
       </form></div>`;
     app.querySelector('[data-form]').onsubmit = async e => {
       e.preventDefault();
@@ -413,14 +415,15 @@ class GameController {
     const pending = you && you.isHost && s.status === 'playing' ? s.players.filter(p => p.status === 'pending') : [];
     let html = '';
     if (pending.length) html += pending.map(p => `<div class="banner"><span><b>${esc(p.name)}</b> wants to join.</span><button class="btn small primary" data-admit="${p.id}">Let them in</button><button class="btn small ghost" data-decline="${p.id}">Decline</button></div>`).join('');
-    if (you && you.status === 'left' && s.status === 'playing') html += `<div class="banner"><span>You left this game. You can watch, but not place pieces.</span><button class="btn small" data-rejoin>Ask to rejoin</button></div>`;
+    const nobodyLeft = s.players.every(p => p.status !== 'active');
+    if (you && you.status === 'left' && s.status === 'playing') html += `<div class="banner"><span>${nobodyLeft ? 'You left this game.' : 'You left this game. You can watch, but not place pieces.'}</span><button class="btn small" data-rejoin>${nobodyLeft ? 'Rejoin game' : 'Ask to rejoin'}</button></div>`;
     if (!you && s.status === 'finished') html += `<div class="banner"><span>This puzzle has finished.</span></div>`;
     if (el.innerHTML === html) return;
     el.innerHTML = html;
     el.querySelectorAll('[data-admit]').forEach(b => b.onclick = async () => { const r = await this.emit('admit', { playerId: b.dataset.admit }); if (!r.ok) toast(r.error, 'bad'); });
     el.querySelectorAll('[data-decline]').forEach(b => b.onclick = async () => { const r = await this.emit('decline', { playerId: b.dataset.decline }); if (!r.ok) toast(r.error, 'bad'); });
     const rj = el.querySelector('[data-rejoin]');
-    if (rj) rj.onclick = async () => { const r = await this.emit('rejoin'); if (r.ok) toast('Request sent to the host'); else toast(r.error, 'bad'); };
+    if (rj) rj.onclick = async () => { const r = await this.emit('rejoin'); if (r.ok) toast(r.auto ? 'Welcome back!' : 'Request sent to the host', 'good'); else toast(r.error, 'bad'); };
   }
 
   openMenu() { this.menuOpen = true; this.renderMenu(); }

@@ -246,7 +246,11 @@ io.on('connection', async (socket) => {
     return { reply: { token: p.token, playerId: p.id, status: p.status } };
   }));
 
-  socket.on('rejoin', (_, cb) => act(cb, g => { const p = requirePlayer(g); G.requestRejoin(g, p.id); }));
+  socket.on('rejoin', (_, cb) => act(cb, g => {
+    const p = requirePlayer(g);
+    const r = G.requestRejoin(g, p.id);
+    return { reply: { auto: r.auto }, turnPassedTo: r.turnPassedTo };
+  }));
 
   socket.on('start', (_, cb) => act(cb, g => {
     const { turn } = G.start(g, socket.data.playerId);

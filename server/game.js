@@ -57,9 +57,31 @@ function createGame({ name, hostName, hostEmail, pieces, cols, rows, turnHours }
 
 function findByToken(game, tok) { return Object.values(game.players).find(p => p.token === tok) || null; }
 
+// Brings a player who left straight back in (used when nobody is left in the game to let them in).
+function reactivate(game, p) {
+  p.status = 'active';
+  p.everPlayed = true;
+  delete p.leftReason;
+  game.order = game.order.filter(x => x !== p.id);
+  game.order.push(p.id);
+  const host = game.players[game.hostId];
+  if (!host || host.status !== 'active') game.hostId = p.id;
+  let turnPassedTo;
+  if (game.status === 'playing' && !game.turn) { game.turn = p.id; game.turnSeq++; resetClock(game); turnPassedTo = p.id; }
+  log(game, `${p.name} rejoined`);
+  return { turnPassedTo };
+}
+
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
 function join(game, name, email) {
   if (game.status === 'finished' || game.status === 'closed') throw new GameError('finished', 'This game has already ended.');
   if (activePlayers(game).length >= MAX_PLAYERS) throw new GameError('full', 'Sorry, this game is full (5 players max).');
+  // nobody is left to let anyone in (e.g. a solo game): coming back with your old name puts you straight back in
+  if (game.status === 'playing' && activePlayers(game).length === 0) {
+    const back = Object.values(game.players).find(x => x.status === 'left' && x.everPlayed && sameName(x.name, name));
+    if (back) { if (email) back.email = email; reactivate(game, back); return back; }
+  }
   const p = newPlayer(name, email);
   if (game.status === 'playing') {
     p.status = 'pending';
@@ -77,9 +99,11 @@ function requestRejoin(game, playerId) {
   if (!p || !['left', 'declined'].includes(p.status)) throw new GameError('bad_state', 'You are not able to request to join.');
   if (game.status === 'finished' || game.status === 'closed') throw new GameError('finished', 'This game has already ended.');
   if (activePlayers(game).length >= MAX_PLAYERS) throw new GameError('full', 'Sorry, this game is full (5 players max).');
+  // with nobody left in the game there's no host to ask, so you come straight back in
+  if (game.status === 'playing' && p.everPlayed && activePlayers(game).length === 0) return { player: p, ...reactivate(game, p), auto: true };
   p.status = 'pending';
   log(game, `${p.name} asked to rejoin`);
-  return p;
+  return { player: p, auto: false };
 }
 
 function requireHost(game, byId) {
